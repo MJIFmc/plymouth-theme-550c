@@ -1,0 +1,794 @@
+/*
+ *  550C // 量子计算机 —— 开机动画 (plymouth script 主题)
+ *
+ *  开场(原生绘制,不是播视频):
+ *    从 assets/550C-source.html 里**直接截取**的那段动画 ——
+ *    <g id="logo"> 的 6 条 path(5 白 + 1 红),按 getBBox().x 排序,
+ *    每条延迟 250+i*300ms,用 clip-path 从左往右 0.6s 擦入,
+ *    opacity 0.08→1 用 0.35s;2.4s 出 "550C SYSTEM BOOT" + 闪烁光标,
+ *    2.45s 起进入 drop-shadow 呼吸辉光。
+ *    plymouth 里用 Image.Crop() 做擦入、Sprite.SetOpacity() 做淡入。
+ *
+ *  控制台:滚动文字里放**真实内核日志** —— /dev/kmsg 由
+ *    /usr/local/bin/550c-logfeed(或 initramfs 里的同名脚本)读出后
+ *    用 `plymouth display-message` 送进来,并用 @Cn 标记切换行色。
+ *
+ *  INTRO_T = 0 则跳过开场直接进控制台。
+ */
+
+// ======================= 可调参数 =======================
+// 开场时间轴:动画在 LOGO_DELAY + (N-1)*LOGO_STEP + LOGO_WIPE = 2.35s 擦完,
+// boot-text 2.40s 起淡入 0.6s → 3.00s 完全就位。
+// INTRO_T - 0.7 之前保持定格,所以 INTRO_T=5.7 ⇒ 定格约 2 秒后开始淡入控制台。
+global.INTRO_T  = 5.7;      // 开场总时长(秒);0 = 直接进控制台
+global.VIS      = 24;       // 屏幕可见行数
+global.SLOTS    = 256;      // 环形缓冲槽位数(要能装下开场期间攒的日志)
+global.LINEH    = 24;       // 行高
+global.X0       = 46;       // 左右边距
+global.Y0       = 106;      // 日志顶边距
+global.MARKER   = "› ";
+// 开场期间日志照收不误,但不显示;动画结束后按这个速度"追平"积压,
+// 于是一整段启动日志都会被滚出来(而不是被动画吃掉)。
+global.CATCHUP  = 40.0;     // 每秒最多释放多少行
+
+global.F_LOG = "Ubuntu Mono 15";
+global.F_SM  = "Ubuntu Mono 12";
+
+// ======================= 调色板 =======================
+// 取自素材:--cyan:#4fd1c5 --amber:#e8a020 --green:#b8c840 --red:#e05030
+global.cR = []; global.cG = []; global.cB = [];
+cR[0] = 0.62; cG[0] = 0.93; cB[0] = 0.95;   // 0 常规日志
+cR[1] = 0.20; cG[1] = 0.52; cB[1] = 0.56;   // 1 次要
+cR[2] = 0.91; cG[2] = 0.63; cB[2] = 0.13;   // 2 警告(琥珀)
+cR[3] = 0.72; cG[3] = 0.78; cB[3] = 0.25;   // 3 成功
+cR[4] = 0.88; cG[4] = 0.31; cB[4] = 0.19;   // 4 严重(红)
+cR[5] = 0.86; cG[5] = 0.99; cB[5] = 1.00;   // 5 高亮
+cR[6] = 0.10; cG[6] = 0.28; cB[6] = 0.31;   // 6 极暗(框线)
+
+// >>> LOGO DATA (由 tools/build-550c-logo.py 生成,勿手改) >>>
+global.LOGO_N = 6;
+global.LOGO_W = 680;
+global.LOGO_H = 196;
+global.LOGO_DELAY = 0.25;
+global.LOGO_STEP  = 0.30;
+global.LOGO_WIPE  = 0.60;
+global.LOGO_FADE  = 0.35;
+global.LOGO_TEXT  = 2.40;
+global.LOGO_FIN   = 2.45;
+global.LOGO_X = []; global.LOGO_Y = [];
+global.LOGO_PW = []; global.LOGO_PH = [];
+global.LOGO_CW = [];
+LOGO_X[0] = 94.3; LOGO_Y[0] = 134.3;
+LOGO_PW[0] = 121; LOGO_PH[0] = 62;
+LOGO_X[1] = 111.3; LOGO_Y[1] = 20.4;
+LOGO_PW[1] = 222; LOGO_PH[1] = 176;
+LOGO_X[2] = 225.2; LOGO_Y[2] = 20.4;
+LOGO_PW[2] = 234; LOGO_PH[2] = 176;
+LOGO_X[3] = 324.9; LOGO_Y[3] = 16.1;
+LOGO_PW[3] = 173; LOGO_PH[3] = 157;
+LOGO_X[4] = 465.8; LOGO_Y[4] = 16.1;
+LOGO_PW[4] = 117; LOGO_PH[4] = 53;
+LOGO_X[5] = 465.8; LOGO_Y[5] = 142.8;
+LOGO_PW[5] = 117; LOGO_PH[5] = 53;
+LOGO_CW[0] = 1;
+LOGO_CW[1] = 5;
+LOGO_CW[2] = 10;
+LOGO_CW[3] = 15;
+LOGO_CW[4] = 20;
+LOGO_CW[5] = 25;
+LOGO_CW[6] = 30;
+LOGO_CW[7] = 35;
+LOGO_CW[8] = 40;
+LOGO_CW[9] = 45;
+LOGO_CW[10] = 50;
+LOGO_CW[11] = 55;
+LOGO_CW[12] = 60;
+LOGO_CW[13] = 66;
+LOGO_CW[14] = 71;
+LOGO_CW[15] = 76;
+LOGO_CW[16] = 81;
+LOGO_CW[17] = 86;
+LOGO_CW[18] = 91;
+LOGO_CW[19] = 96;
+LOGO_CW[20] = 101;
+LOGO_CW[21] = 106;
+LOGO_CW[22] = 111;
+LOGO_CW[23] = 116;
+LOGO_CW[24] = 121;
+LOGO_CW[25] = 1;
+LOGO_CW[26] = 9;
+LOGO_CW[27] = 18;
+LOGO_CW[28] = 28;
+LOGO_CW[29] = 37;
+LOGO_CW[30] = 46;
+LOGO_CW[31] = 56;
+LOGO_CW[32] = 65;
+LOGO_CW[33] = 74;
+LOGO_CW[34] = 83;
+LOGO_CW[35] = 92;
+LOGO_CW[36] = 102;
+LOGO_CW[37] = 111;
+LOGO_CW[38] = 120;
+LOGO_CW[39] = 130;
+LOGO_CW[40] = 139;
+LOGO_CW[41] = 148;
+LOGO_CW[42] = 157;
+LOGO_CW[43] = 166;
+LOGO_CW[44] = 176;
+LOGO_CW[45] = 185;
+LOGO_CW[46] = 194;
+LOGO_CW[47] = 204;
+LOGO_CW[48] = 213;
+LOGO_CW[49] = 222;
+LOGO_CW[50] = 1;
+LOGO_CW[51] = 10;
+LOGO_CW[52] = 20;
+LOGO_CW[53] = 29;
+LOGO_CW[54] = 39;
+LOGO_CW[55] = 49;
+LOGO_CW[56] = 58;
+LOGO_CW[57] = 68;
+LOGO_CW[58] = 78;
+LOGO_CW[59] = 88;
+LOGO_CW[60] = 98;
+LOGO_CW[61] = 107;
+LOGO_CW[62] = 117;
+LOGO_CW[63] = 127;
+LOGO_CW[64] = 136;
+LOGO_CW[65] = 146;
+LOGO_CW[66] = 156;
+LOGO_CW[67] = 166;
+LOGO_CW[68] = 176;
+LOGO_CW[69] = 185;
+LOGO_CW[70] = 195;
+LOGO_CW[71] = 205;
+LOGO_CW[72] = 214;
+LOGO_CW[73] = 224;
+LOGO_CW[74] = 234;
+LOGO_CW[75] = 1;
+LOGO_CW[76] = 7;
+LOGO_CW[77] = 14;
+LOGO_CW[78] = 22;
+LOGO_CW[79] = 29;
+LOGO_CW[80] = 36;
+LOGO_CW[81] = 43;
+LOGO_CW[82] = 50;
+LOGO_CW[83] = 58;
+LOGO_CW[84] = 65;
+LOGO_CW[85] = 72;
+LOGO_CW[86] = 79;
+LOGO_CW[87] = 86;
+LOGO_CW[88] = 94;
+LOGO_CW[89] = 101;
+LOGO_CW[90] = 108;
+LOGO_CW[91] = 115;
+LOGO_CW[92] = 123;
+LOGO_CW[93] = 130;
+LOGO_CW[94] = 137;
+LOGO_CW[95] = 144;
+LOGO_CW[96] = 151;
+LOGO_CW[97] = 159;
+LOGO_CW[98] = 166;
+LOGO_CW[99] = 173;
+LOGO_CW[100] = 1;
+LOGO_CW[101] = 5;
+LOGO_CW[102] = 10;
+LOGO_CW[103] = 15;
+LOGO_CW[104] = 20;
+LOGO_CW[105] = 24;
+LOGO_CW[106] = 29;
+LOGO_CW[107] = 34;
+LOGO_CW[108] = 39;
+LOGO_CW[109] = 44;
+LOGO_CW[110] = 49;
+LOGO_CW[111] = 54;
+LOGO_CW[112] = 58;
+LOGO_CW[113] = 63;
+LOGO_CW[114] = 68;
+LOGO_CW[115] = 73;
+LOGO_CW[116] = 78;
+LOGO_CW[117] = 83;
+LOGO_CW[118] = 88;
+LOGO_CW[119] = 93;
+LOGO_CW[120] = 98;
+LOGO_CW[121] = 102;
+LOGO_CW[122] = 107;
+LOGO_CW[123] = 112;
+LOGO_CW[124] = 117;
+LOGO_CW[125] = 1;
+LOGO_CW[126] = 5;
+LOGO_CW[127] = 10;
+LOGO_CW[128] = 15;
+LOGO_CW[129] = 20;
+LOGO_CW[130] = 24;
+LOGO_CW[131] = 29;
+LOGO_CW[132] = 34;
+LOGO_CW[133] = 39;
+LOGO_CW[134] = 44;
+LOGO_CW[135] = 49;
+LOGO_CW[136] = 54;
+LOGO_CW[137] = 58;
+LOGO_CW[138] = 63;
+LOGO_CW[139] = 68;
+LOGO_CW[140] = 73;
+LOGO_CW[141] = 78;
+LOGO_CW[142] = 83;
+LOGO_CW[143] = 88;
+LOGO_CW[144] = 93;
+LOGO_CW[145] = 98;
+LOGO_CW[146] = 102;
+LOGO_CW[147] = 107;
+LOGO_CW[148] = 112;
+LOGO_CW[149] = 117;
+// <<< LOGO DATA <<<
+
+// ======================= 小工具 =======================
+fun strlen(s) {
+    local.i = 0;
+    while (String(s).CharAt(i)) { i++; }
+    return i;
+}
+
+fun clip(s, n) {
+    if (strlen(s) <= n) { return s; }
+    return s.SubString(0, n - 1) + "…";
+}
+
+fun T(s, cid, font) {
+    return Image.Text(s, cR[cid], cG[cid], cB[cid], 1.0, font);
+}
+
+fun digit1(k) {
+    if (k == 0) { return "0"; }
+    if (k == 1) { return "1"; }
+    if (k == 2) { return "2"; }
+    if (k == 3) { return "3"; }
+    if (k == 4) { return "4"; }
+    if (k == 5) { return "5"; }
+    if (k == 6) { return "6"; }
+    if (k == 7) { return "7"; }
+    if (k == 8) { return "8"; }
+    return "9";
+}
+
+fun digit2(n) {
+    if (n < 0) { n = 0; }
+    if (n > 99) { n = 99; }
+    local.t = 0;
+    local.u = n;
+    while (u >= 10) { u = u - 10; t = t + 1; }
+    return digit1(t) + digit1(u);
+}
+
+// 0..9999(用于诊断时在屏幕上打出真实的 W/H)
+fun num4(n) {
+    if (n < 0) { n = 0; }
+    if (n > 9999) { n = 9999; }
+    local.a = 0; local.v = n;
+    while (v >= 1000) { v = v - 1000; a = a + 1; }
+    local.b = 0;
+    while (v >= 100) { v = v - 100; b = b + 1; }
+    local.c = 0;
+    while (v >= 10) { v = v - 10; c = c + 1; }
+    local.d = 0;
+    while (v >= 1) { v = v - 1; d = d + 1; }
+    return digit1(a) + digit1(b) + digit1(c) + digit1(d);
+}
+
+fun clockStr(sec) {
+    local.m = 0;
+    local.s = sec;
+    while (s >= 60) { s = s - 60; m = m + 1; }
+    return "T+" + digit2(m) + ":" + digit2(s);
+}
+
+// ---------------- 真实时钟 ----------------
+// 主题原本用 frame/50 当时间,但 plymouth 的 refresh 在真机上**远达不到 50fps**
+// (三屏 + 独立显卡时实测动画被拖慢到超过整个 splash 窗口,表现为"只有定格")。
+// 所以由 logfeed 每 0.25 秒发一条 "@T<十分之一秒>"(取自 /proc/uptime),
+// 主题拿它当时间基准,帧号只在两条消息之间做插值。
+global.ckGot   = 0;
+
+global.ckBase  = 0.0;    // @T 直接给出的秒数(绝对时间轴,跨主题重载有效)
+global.ckFrame = 0;
+
+fun charDigit(c) {
+    if (c == "0") { return 0; }
+    if (c == "1") { return 1; }
+    if (c == "2") { return 2; }
+    if (c == "3") { return 3; }
+    if (c == "4") { return 4; }
+    if (c == "5") { return 5; }
+    if (c == "6") { return 6; }
+    if (c == "7") { return 7; }
+    if (c == "8") { return 8; }
+    if (c == "9") { return 9; }
+    return -1;
+}
+
+fun onClock(v) {
+    // 注意:@T 是**绝对**时间轴(基准写在 /run,跨根切换保留)。
+    // 切根时 init-bottom/plymouth 会跑 `plymouth update-root-fs`,plymouthd 从新根
+    // 重读主题、脚本从头执行 —— 绝对时间轴让第二个实例接着走(直接进控制台),
+    // 而不是从 0 重播开场(旧行为:定格被腰斩 + 日志永远等不到)。
+    ckBase = v / 10.0;
+    ckFrame = frame;
+    ckGot = 1;
+}
+
+fun nowT() {
+    if (ckGot == 1) {
+        local.d = (frame - ckFrame) * 0.02;   // 两条时钟消息之间按 50fps 插值
+        if (d > 0.6) { d = 0.6; }             // 上限,防止刷新极慢时跑飞
+        return ckBase + d;
+    }
+    return frame / 50.0;                      // 还没收到时钟就退回老办法
+}
+
+// 进度条:用方块字符拼,不依赖任何数值格式化
+fun barstring(p, width) {
+    local.filled = 0;
+    local.acc = 0.0;
+    local.i = 0;
+    while (i < width) {
+        acc = acc + p;
+        if (acc >= 1.0) { acc = acc - 1.0; filled = filled + 1; }
+        i = i + 1;
+    }
+    local.s = "";
+    i = 0;
+    while (i < width) {
+        if (i < filled) { s = s + "█"; } else { s = s + "░"; }
+        i = i + 1;
+    }
+    return s;
+}
+
+// ======================= 屏幕尺寸 =======================
+// 多屏时 plymouth 会为每个输出建一个 "window",而 sprite 坐标是**所有 window 共用**的。
+// 只取 window 0 的尺寸会导致别的屏上不居中(实机三屏踩到过)。
+// 所以取所有 window 的最大宽高(Breeze 主题也是这么干的),并且每帧复查尺寸变化。
+global.W = 0;
+global.H = 0;
+global.bgApplied = 0;
+global.layoutDone = 0;
+
+fun winMaxW() {
+    local.m = 0;
+    local.i = 0;
+    local.w = Window.GetWidth(i);
+    while (w) {
+        if (w > m) { m = w; }
+        i = i + 1;
+        if (i > 7) { break; }
+        w = Window.GetWidth(i);
+    }
+    if (m < 1) { m = Window.GetWidth(); }
+    if (m < 1) { m = 1280; }
+    return m;
+}
+
+fun winMaxH() {
+    local.m = 0;
+    local.i = 0;
+    local.h = Window.GetHeight(i);
+    while (h) {
+        if (h > m) { m = h; }
+        i = i + 1;
+        if (i > 7) { break; }
+        h = Window.GetHeight(i);
+    }
+    if (m < 1) { m = Window.GetHeight(); }
+    if (m < 1) { m = 800; }
+    return m;
+}
+
+fun applyBackground() {
+    if (bgApplied == 0) {
+        W = winMaxW();
+        H = winMaxH();
+        Window.SetBackgroundTopColor(0.000, 0.016, 0.024);
+        Window.SetBackgroundBottomColor(0.000, 0.008, 0.014);
+        bgApplied = 1;
+    }
+}
+
+// ======================= 精灵 =======================
+global.scan    = Sprite();
+global.hdrL    = Sprite(); global.hdrR  = Sprite();
+global.rule1   = Sprite(); global.rule2 = Sprite();
+global.stat    = Sprite(); global.bar   = Sprite(); global.pct = Sprite();
+global.foot    = Sprite(); global.rec   = Sprite();
+global.tick    = Sprite();
+global.dgT = Sprite(); global.dgB = Sprite();
+global.dgL = Sprite(); global.dgR = Sprite(); global.dgTx = Sprite();
+global.sprPath = []; global.sprGlow = []; global.sprBoot = Sprite();
+global.sprCurs = Sprite();
+global.imgPath = []; global.imgGlow = [];
+global.logoLevel = [];
+global.sprLine = [];
+
+// ======================= 环形日志缓冲 =======================
+global.bufText = []; global.bufCol = []; global.bufSeq = [];
+global.count   = 0;          // 一共收到多少行
+global.shownI  = 0;          // 已经"释放"到第几行(<= count)
+global.relAcc  = 0.0;        // 释放节流累加器
+global.next    = 0;
+global.scroll  = 0.0;
+global.curCol  = 0;
+global.diag    = 0;
+
+fun initSlots() {
+    local.i = 0;
+    while (i < SLOTS) {
+        bufText[i] = "";
+        bufCol[i]  = 0;
+        bufSeq[i]  = -1;
+        sprLine[i] = Sprite();
+        sprLine[i].SetOpacity(0);
+        sprLine[i].SetPosition(0, -2000, 10);
+        i = i + 1;
+    }
+}
+
+fun pushLine(text, cid) {
+    local.k = next;
+    bufText[k] = text;
+    bufCol[k]  = cid;
+    bufSeq[k]  = count;
+    sprLine[k].SetImage(T(MARKER + text, cid, F_LOG));
+    sprLine[k].SetOpacity(0);
+    next = k + 1;
+    if (next >= SLOTS) { next = 0; }
+    count = count + 1;
+    // 注意:这里**不设置 scroll** —— 滚动由"释放"驱动,不是由"到达"驱动,
+    // 这样开场期间攒下的日志会在动画结束后一条条滚出来。
+}
+
+// ======================= 静态层 =======================
+global.statusText = "系统引导中 …";
+global.progress   = 0.0;
+
+fun lineImage(w) {
+    return Image("px.png").Tile(w, 1);
+}
+
+fun drawStatic() {
+    scan.SetImage(Image("scanline.png").Tile(W, H));
+    scan.SetPosition(0, 0, 90);
+    scan.SetOpacity(0.55);
+
+    hdrL.SetImage(T("◢ 550C  //  QUANTUM COMPUTER", 5, F_LOG));
+    hdrL.SetPosition(X0, 34, 20);
+    hdrR.SetImage(T("UEG · CN-BJ-07", 1, F_LOG));
+    hdrR.SetPosition(W - X0 - hdrR.GetImage().GetWidth(), 34, 20);
+
+    tick.SetImage(T("T+00:00", 1, F_LOG));
+    tick.SetPosition(X0 + hdrL.GetImage().GetWidth() + 26, 34, 20);
+
+    rec.SetImage(T("● REC", 4, F_SM));
+    rec.SetPosition(W - X0 - rec.GetImage().GetWidth() - 148, 36, 21);
+
+    rule1.SetImage(lineImage(W - 2 * X0));
+    rule1.SetPosition(X0, 60, 20);
+    rule1.SetOpacity(0.55);
+    rule2.SetImage(lineImage(W - 2 * X0));
+    rule2.SetPosition(X0, H - 74, 20);
+    rule2.SetOpacity(0.55);
+
+    // ---- 诊断模式:把主题以为的屏幕尺寸和四边画出来 ----
+    // 由 logfeed 检测到 /etc/550c-diag 后发 "@D1" 打开。
+    if (diag == 1) {
+        dgT.SetImage(lineImage(W)); dgT.SetPosition(0, 0, 95); dgT.SetOpacity(0.9);
+        dgB.SetImage(lineImage(W)); dgB.SetPosition(0, H - 1, 95); dgB.SetOpacity(0.9);
+        dgL.SetImage(Image("px.png").Tile(1, H)); dgL.SetPosition(0, 0, 95); dgL.SetOpacity(0.9);
+        dgR.SetImage(Image("px.png").Tile(1, H)); dgR.SetPosition(W - 1, 0, 95); dgR.SetOpacity(0.9);
+        dgTx.SetImage(T("THEME THINKS  " + num4(W) + " x " + num4(H), 2, F_LOG));
+        dgTx.SetPosition(X0, H - 108, 96);
+        dgTx.SetOpacity(1.0);
+    }
+}
+
+// ---- 开场:从 HTML 截取的那 6 条 path ----
+// 拆成"建精灵"和"摆位置"两步:屏幕尺寸变了只需要重摆,不用重建精灵。
+fun loadLogo() {
+    local.i = 0;
+    while (i < LOGO_N) {
+        imgPath[i] = Image("logo/path-" + digit1(i) + ".png");
+        imgGlow[i] = Image("logo/glow-" + digit1(i) + ".png");
+        logoLevel[i] = -1;
+        sprPath[i] = Sprite(imgPath[i]);
+        sprPath[i].SetOpacity(0);
+        sprGlow[i] = Sprite(imgGlow[i]);
+        sprGlow[i].SetOpacity(0);
+        i = i + 1;
+    }
+    sprBoot.SetImage(Image.Text("5 5 0 C   S Y S T E M   B O O T",
+                                1, 1, 1, 0.42, F_SM));
+    sprCurs.SetImage(Image("px.png").Tile(6, 12));
+    placeLogo();
+    sprBoot.SetOpacity(0);
+    sprCurs.SetOpacity(0);
+}
+
+// 把开场素材按当前屏幕尺寸摆好(尺寸变了就再调一次)
+fun placeLogo() {
+    local.ox = (W - LOGO_W) / 2;
+    local.oy = (H - LOGO_H) / 2;
+    local.i = 0;
+    while (i < LOGO_N) {
+        sprPath[i].SetPosition(ox + LOGO_X[i], oy + LOGO_Y[i], 40);
+        sprGlow[i].SetPosition(ox + LOGO_X[i], oy + LOGO_Y[i], 39);
+        i = i + 1;
+    }
+    // CSS 里 .boot-text 是 bottom:12% 且居中 —— 对齐的是**文字下沿**,不是上沿
+    local.bh = sprBoot.GetImage().GetHeight();
+    local.by = H - H * 0.12 - bh;
+    sprBoot.SetPosition(W / 2 - sprBoot.GetImage().GetWidth() / 2, by, 40);
+    sprCurs.SetPosition(W / 2 + sprBoot.GetImage().GetWidth() / 2 + 10,
+                        by + bh - 13, 40);
+}
+
+fun drawFooter() {
+    local.p = progress;
+    if (p < 0) { p = 0; }
+    if (p > 1) { p = 1; }
+    local.pctv = 0;
+    local.acc = p * 100;
+    while (acc >= 1) { acc = acc - 1; pctv = pctv + 1; }
+
+    bar.SetImage(T(barstring(p, 44), 0, F_LOG));
+    bar.SetPosition(X0, H - 56, 20);
+    pct.SetImage(T(digit2(pctv) + "%", 5, F_LOG));
+    pct.SetPosition(X0 + bar.GetImage().GetWidth() + 18, H - 56, 20);
+
+    stat.SetImage(T("◇ " + clip(statusText, 70), 2, F_LOG));
+    stat.SetPosition(X0, H - 94, 20);
+
+    foot.SetImage(T("550C-QUANTUM-0  ·  STAGE LINK NODE 00/47  ·  PRIORITY OVERRIDE", 6, F_SM));
+    foot.SetPosition(X0, H - 30, 20);
+}
+
+// ======================= 动画 =======================
+global.t = 0.0;
+global.frame = 0;
+global.blinkTick = 0;
+global.blink = 1.0;
+global.tickCount = 0;
+global.layoutTick = 0;
+global.secInt = 0;
+global.pulseV = 0.0;
+global.pulseUp = 1;
+
+fun refresh() {
+    applyBackground();
+    if (bgApplied == 1 && layoutDone == 0) {
+        initSlots();
+        drawStatic();
+        drawFooter();
+        loadLogo();
+        layoutDone = 1;
+    }
+
+    frame = frame + 1;
+
+    // 真机多屏:分辨率可能在开机过程中变化(输出陆续点亮)。
+    // 每 25 帧复查一次,变了就重算整个布局 —— 否则会"不居中"。
+    layoutTick = layoutTick + 1;
+    if (layoutTick >= 25) {
+        layoutTick = 0;
+        if (bgApplied == 1 && layoutDone == 1) {
+            local.nw = winMaxW();
+            local.nh = winMaxH();
+            if (nw != W || nh != H) {
+                W = nw; H = nh;
+                drawStatic();
+                placeLogo();
+                drawFooter();
+            }
+        }
+    }
+
+    t = nowT();
+
+    // 表头时钟也走真实时间(以前按帧数累加,低刷新率下会偏慢)
+    local.news = 0;
+    local.acc = t;
+    while (acc >= 1) { acc = acc - 1; news = news + 1; }
+    if (news != secInt) {
+        secInt = news;
+        tick.SetImage(T(clockStr(secInt), 1, F_LOG));
+    }
+
+    blinkTick = blinkTick + 1;
+    if (blinkTick >= 50) { blinkTick = 0; }
+    blink = 1.0;
+    if (blinkTick > 26) { blink = 0.12; }
+
+    // ---- 开场 ↔ 控制台 交叉淡入 ----
+    local.consIn = 1.0;
+    local.logoFade = 0.0;
+    if (INTRO_T > 0) {
+        logoFade = 1.0;
+        if (t < INTRO_T - 0.7) {
+            consIn = 0.0;
+            logoFade = 1.0;
+        } else if (t < INTRO_T) {
+            local.kk = (t - (INTRO_T - 0.7)) / 0.70;
+            consIn = kk;
+            logoFade = 1.0 - kk;
+        } else {
+            consIn = 1.0;
+            logoFade = 0.0;
+        }
+    }
+
+    // ---- 6 条 path 的擦入 ----
+    if (logoFade > 0.0) {
+        // 呼吸辉光(CSS: drop-shadow 8px→18px,2.6s 循环)
+        if (t > LOGO_FIN) {
+            if (pulseUp == 1) {
+                pulseV = pulseV + 0.0154;
+                if (pulseV >= 1.0) { pulseV = 1.0; pulseUp = 0; }
+            } else {
+                pulseV = pulseV - 0.0154;
+                if (pulseV <= 0.0) { pulseV = 0.0; pulseUp = 1; }
+            }
+        }
+        local.i = 0;
+        while (i < LOGO_N) {
+            local.t0 = LOGO_DELAY + i * LOGO_STEP;
+            local.op = 0.0;
+            local.lv = 0;
+            if (t >= t0) {
+                local.u = (t - t0) / LOGO_WIPE;
+                if (u > 1.0) { u = 1.0; }
+                local.e = u * (2.0 - u);              // ease-out
+                local.acc = 0.0;
+                local.lv = 1;
+                while (acc < e) { acc = acc + 0.0416666; lv = lv + 1; }
+                if (lv > 24) { lv = 24; }
+
+                local.ou = (t - t0) / LOGO_FADE;
+                if (ou > 1.0) { ou = 1.0; }
+                op = ou * (2.0 - ou);
+            }
+            if (lv != logoLevel[i]) {
+                logoLevel[i] = lv;
+                if (lv >= 24) {
+                    sprPath[i].SetImage(imgPath[i]);
+                } else {
+                    local.cw = LOGO_CW[i * 25 + lv];
+                    if (cw < 1) { cw = 1; }
+                    sprPath[i].SetImage(imgPath[i].Crop(0, 0, cw, LOGO_PH[i]));
+                }
+            }
+            sprPath[i].SetOpacity(op * logoFade);
+            if (t > LOGO_FIN) {
+                sprGlow[i].SetOpacity((0.22 + 0.55 * pulseV) * logoFade);
+            } else {
+                sprGlow[i].SetOpacity(0);
+            }
+            i = i + 1;
+        }
+
+        // "550C SYSTEM BOOT" 淡入(2400ms 起,0.6s)
+        local.tv = 0.0;
+        if (t >= LOGO_TEXT) {
+            tv = (t - LOGO_TEXT) / 0.6;
+            if (tv > 1.0) { tv = 1.0; }
+        }
+        sprBoot.SetOpacity(tv * 0.99 * logoFade);
+        sprCurs.SetOpacity(tv * blink * logoFade);
+    } else {
+        local.z = 0;
+        while (z < LOGO_N) {
+            sprPath[z].SetOpacity(0);
+            sprGlow[z].SetOpacity(0);
+            z = z + 1;
+        }
+        sprBoot.SetOpacity(0);
+        sprCurs.SetOpacity(0);
+    }
+
+    // ---- 释放日志(把开场期间攒下的积压追平)----
+    // 控制台一开始可见就按 CATCHUP 行/秒释放,直到追上实时流。
+    if (consIn > 0.0 && shownI < count) {
+        relAcc = relAcc + CATCHUP / 50.0;
+        while (relAcc >= 1.0) {
+            relAcc = relAcc - 1.0;
+            if (shownI < count) {
+                shownI = shownI + 1;
+                scroll = LINEH;
+            }
+        }
+    } else {
+        relAcc = 0.0;
+    }
+
+    // ---- 上滚 ----
+    if (scroll > 0.0) {
+        scroll = scroll - 2.4;
+        if (scroll < 0.0) { scroll = 0.0; }
+    }
+
+    // ---- 日志行摆放(以"已释放"的行号为基准,而不是收到的行号)----
+    local.ci = consIn;
+    local.i = 0;
+    while (i < SLOTS) {
+        local.seq = bufSeq[i];
+        if (seq >= 0) {
+            local.age = (shownI - 1) - seq;
+            local.y = Y0 + (VIS - 1 - age) * LINEH + scroll;
+            if (age < 0) {
+                sprLine[i].SetOpacity(0);      // 还没轮到它出场
+            } else if (age >= VIS) {
+                sprLine[i].SetOpacity(0);
+            } else {
+                sprLine[i].SetOpacity(ci);
+                sprLine[i].SetPosition(X0, y, 10);
+            }
+        }
+        i = i + 1;
+    }
+
+    hdrL.SetOpacity(ci); hdrR.SetOpacity(ci); tick.SetOpacity(ci);
+    rec.SetOpacity(ci * blink);
+    rule1.SetOpacity(0.55 * ci); rule2.SetOpacity(0.55 * ci);
+    stat.SetOpacity(ci); bar.SetOpacity(ci); pct.SetOpacity(ci);
+    foot.SetOpacity(0.80 * ci);
+}
+
+Plymouth.SetRefreshFunction(refresh);
+
+// ======================= 事件回调 =======================
+fun bootProgress(time, p) {
+    if (p) {
+        if (p >= 0.0) {
+            if (p <= 1.0) { progress = p; }
+        }
+    }
+}
+Plymouth.SetBootProgressFunction(bootProgress);
+
+fun statusHandler(status) {
+    if (!status) { return 0; }
+    statusText = status;
+    if (bgApplied == 1) { drawFooter(); }
+}
+Plymouth.SetUpdateStatusFunction(statusHandler);
+
+fun messageHandler(msg) {
+    if (!msg) { return 0; }
+    if (msg == "") { return 0; }
+    // 诊断开关(由 logfeed 检测到 /etc/550c-diag 时发出)
+    if (msg == "@D1") {
+        diag = 1;
+        if (bgApplied == 1) { drawStatic(); }
+        return 0;
+    }
+    if (msg == "@C0") { curCol = 0; return 0; }
+    if (msg == "@C1") { curCol = 1; return 0; }
+    if (msg == "@C2") { curCol = 2; return 0; }
+    if (msg == "@C3") { curCol = 3; return 0; }
+    if (msg == "@C4") { curCol = 4; return 0; }
+    if (msg == "@C5") { curCol = 5; return 0; }
+    if (msg == "@C6") { curCol = 6; return 0; }
+    // "@T<十分之一秒>":真实时钟(logfeed 每 0.25 秒发一条)
+    if (msg.SubString(0, 2) == "@T") {
+        local.i = 2;
+        local.v = 0;
+        local.ok = 1;
+        local.n = strlen(msg);
+        while (i < n) {
+            local.d = charDigit(String(msg).CharAt(i));
+            if (d < 0) { ok = 0; break; }
+            v = v * 10 + d;
+            i = i + 1;
+        }
+        if (ok == 1) { onClock(v); }
+        return 0;
+    }
+    pushLine(clip(msg, 112), curCol);
+}
+Plymouth.SetMessageFunction(messageHandler);

@@ -1,0 +1,23 @@
+# 录制的视频、原始素材与构建产物不进仓库
+*.mp4
+*.mkv
+*.webm
+out/
+dist/
+tmp/
+
+# 上游素材(体积大、版权归属他人,按 docs/PROVENANCE.md 自行获取)
+assets/
+
+# 字体(体积大,由系统包提供)
+*.ttf
+*.ttc
+*.otf
+
+# Python / 编辑器
+__pycache__/
+*.pyc
+.DS_Store
+*.swp
+.idea/
+.vscode/

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=550C
+Description=550C quantum computer boot console
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/550c
+ScriptFile=/usr/share/plymouth/themes/550c/550c.script

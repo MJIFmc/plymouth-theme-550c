@@ -1,0 +1,48 @@
+#!/bin/sh
+# ============================================================
+#  initramfs hook:把中文字体塞进 initrd
+#
+#  为什么需要:plymouth 官方 hook 只把 Ubuntu / Ubuntu Mono 两套拉丁字体拷进
+#  initrd —— 没有 CJK 字形,550C 主题里的中文会画成一排方块(实测过)。
+#
+#  文件名以 zz- 开头 ⇒ 排在 plymouth 的 hook 之后执行。
+#  按顺序找第一个可用的中文字体;一个都没有时只打印警告,不影响开机。
+# ============================================================
+
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+ANCHOR=""
+
+# 按优先级尝试常见的中文字体
+for f in \
+    /usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf \
+    /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+    /usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc \
+    /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc \
+    /usr/share/fonts/truetype/arphic/uming.ttc
+do
+    [ -r "$f" ] || continue
+    d=$(dirname "$f")
+    mkdir -p "${DESTDIR}${d}"
+    cp -a "$f" "${DESTDIR}${d}/"
+    echo "zz-550c-font: +$f"
+    ANCHOR=1
+    break
+done
+
+[ -n "$ANCHOR" ] || echo "zz-550c-font: !! 没找到中文字体(装 fonts-droid-fallback 或 fonts-noto-cjk)" >&2
+
+# initramfs 里的 pango 走 fontconfig,得有缓存可选
+mkdir -p "${DESTDIR}/var/cache/fontconfig"
+if [ -x /usr/bin/fc-cache ]; then
+    /usr/bin/fc-cache -s -y "${DESTDIR}" > /dev/null 2>&1 || true
+fi
+
+exit 0

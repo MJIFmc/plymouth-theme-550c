@@ -1,0 +1,15 @@
+[Unit]
+Description=550C boot console log feed (real kernel log → plymouth)
+DefaultDependencies=no
+Before=sysinit.target display-manager.service
+ConditionKernelCommandLine=!plymouth.enable=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/550c-logfeed
+StandardOutput=null
+StandardError=null
+Nice=-5
+
+[Install]
+WantedBy=sysinit.target

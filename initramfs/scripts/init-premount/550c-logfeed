@@ -1,0 +1,26 @@
+#!/bin/sh
+# 550C:在 init-premount 阶段启动日志供给器(等 plymouth 起来之后)。
+# 本体在 /bin/550c-logfeed(由 /etc/initramfs-tools/hooks/zz-550c-logfeed 放进去)。
+#
+# ⚠️ 必须**后台**启动 —— 这一行是 2026-10-06 "开机卡死"事故的根因:
+#    initramfs 的 /init 会依次执行(或 source)ORDER 里的每个脚本,并**等它返回**;
+#    而供给器是常驻进程(读 /dev/kmsg 喂 plymouth,永不退出)。
+#    写成 `exec /bin/550c-logfeed`(前台)⇒ /init 永远等不到它返回,
+#    整个启动死在 initramfs:屏幕上 550C 主题照常显示、时钟照常走,
+#    但内核日志停在第 ~7 秒不再前进,永远进不了真实根。
+#    用 `( ... & )` 放进子 shell 后台化:脚本自身立刻返回,
+#    /init 的 wait 只看得见已经退出的那个子 shell。
+#    (VM 流水线 build-initrd.sh 是把 `... &` 追加进 ORDER 达到同样效果,
+#     真实机这条路没有 ORDER 可改,所以在脚本里自己后台化。)
+#
+# 必须声明 prereqs —— initramfs-tools 会用 `脚本 prereqs` 来排序,没有这个分支
+# 会把脚本本体执行一遍。
+PREREQ="plymouth"
+prereqs() { echo "$PREREQ"; }
+case $1 in
+prereqs) prereqs; exit 0 ;;
+esac
+if [ -x /bin/550c-logfeed ]; then
+    ( /bin/550c-logfeed </dev/null >/dev/null 2>&1 & )
+fi
+exit 0

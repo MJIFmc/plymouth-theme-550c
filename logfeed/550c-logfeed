@@ -1,0 +1,221 @@
+#!/bin/sh
+# ============================================================
+#  550C 主题的日志供给器
+#
+#  把**真实内核日志** /dev/kmsg 通过 plymouth 的 display-message 送进
+#  550C 主题 —— 屏幕上滚动的每一行都是真实系统输出。
+#
+#  内核记录格式:  PRI,SEQ,USEC,FLAGS;TEXT
+#    · PRI  直接当配色依据(0-3 严重 / 4 警告 / 6 常规 / 7 调试)
+#    · USEC 还原成 "[    5.123456]" 这样的真实时间戳
+#
+#  两个实测出来的坑:
+#    1. busybox 的 read 不能直接读字符设备(`read <&3` 一条都读不到),
+#       必须 `cat /dev/kmsg | ...` 走管道。
+#    2. `cat /dev/kmsg` 会从环形缓冲**开头**读,不跳过积压的话整段开机
+#       都在滚 0.1 秒前的远古日志 —— 所以在同一个 fd 上用 dd 跳过积压,
+#       只保留最后 SEED 条。
+#
+#  同一份脚本两处使用:
+#    · initramfs:/scripts/init-premount/550c-logfeed(ORDER 后台拉起)
+#    · 真实根:  /usr/local/bin/550c-logfeed(systemd 单元拉起)
+# ============================================================
+
+PLY=/bin/plymouth
+[ -x /usr/bin/plymouth ] && PLY=/usr/bin/plymouth
+SLP=/bin/sleep
+[ -x /usr/bin/sleep ] && SLP=/usr/bin/sleep
+DD=/bin/dd
+[ -x /usr/bin/dd ] && DD=/usr/bin/dd
+
+SEED=${FEED_SEED:-120}
+DBG=0
+[ -e /etc/550c-debug ] && DBG=1
+
+# 只写日志文件、不往 plymouth 推消息(给 ksplash 版用,避免日志盖在
+# Kubuntu 原生 splash 上)
+MODE=both
+[ -e /etc/550c-no-plymouth ] && MODE=log
+
+# 真实根里:把日志同时落一份,供 ksplash 的 logdata.js 使用
+LOG=/run/550c-boot.log
+
+regen_logdata() {
+    # 只有装了 ksplash 版才去写 /usr(live 覆盖层无所谓,真机上是写根文件系统)
+    [ -e /etc/550c-ksplash ] || return 0
+    for d in /usr/share/plasma/look-and-feel/*/contents/splash; do
+        [ -d "$d" ] || continue
+        {
+            echo "var lines = ["
+            tail -n 34 "$LOG" 2>/dev/null \
+                | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/  "/' -e 's/$/",/'
+            echo "  \"\"];"
+        } > "$d/logdata.js.tmp" 2>/dev/null || continue
+        mv "$d/logdata.js.tmp" "$d/logdata.js" 2>/dev/null
+    done
+}
+
+# 诊断只写串口(绝不用 console=ttyS0,那会让 plymouth 放弃 splash)
+say() {
+    for c in /dev/ttyS0 /dev/console; do
+        if [ -w "$c" ]; then echo "550c-logfeed: $*" > "$c" 2>/dev/null; return 0; fi
+    done
+}
+
+say "start (ply=$PLY dbg=$DBG)"
+
+# ---- 等 plymouthd ----
+n=0
+while [ "$n" -lt 200 ]; do
+    [ -S /run/plymouth/plymouthd.socket ] && break
+    [ -e /run/plymouth/pid ] && break
+    n=$((n + 1))
+    $SLP 0.1
+done
+say "plymouthd ready after $n ticks"
+
+last=""
+send() {
+    if [ "$MODE" = "log" ]; then return 0; fi
+    if [ "$2" != "$last" ]; then
+        $PLY display-message --text="@C$2" >/dev/null 2>&1
+        last="$2"
+    fi
+    $PLY display-message --text="$1" >/dev/null 2>&1
+}
+
+# ---- 真实时钟:每 0.25 秒发一条 "@T<十分之一秒>" ----
+# 主题原来用 frame/50 当时间,但 plymouth 的 refresh 在真机上远达不到 50fps
+# (三屏 + 独显时实测动画被拖慢到超过整个 splash 窗口,表现成"只有定格")。
+#
+# 时间基准 t0 写在 /run 上:**/run 跨根切换是保留的**(plymouthd 自己的 socket 就在
+# /run/plymouth,切根后 systemd 还在用它)。切根时 init-bottom/plymouth 会执行
+# `plymouth update-root-fs`,plymouthd 会**从新根重读主题、脚本从头执行**;
+# 有了同一个绝对时间轴,重载后的实例会接着走(直接进入控制台滚日志),
+# 而不是从 0 重新播一遍开场 —— 旧行为就是"定格被腰斩、日志永远等不到"。
+T0F=/run/550c-t0
+# 读 /proc/uptime 的十分之一秒。用 shell 内建 read + 纯 POSIX 取字符,
+# 不 fork cut/printf —— 这个函数每秒被调用 4 次,原来每次 fork 两次,
+# 实测一次开机就吃掉 20 秒以上 CPU。
+up10() {
+    _u=""
+    read -r _u _rest < /proc/uptime 2>/dev/null || return 1
+    [ -z "$_u" ] && return 1
+    _f=${_u#*.}
+    _f1=${_f%${_f#?}}          # 小数第一位
+    [ -z "$_f1" ] && _f1=0
+    echo $(( ${_u%.*} * 10 + _f1 ))
+}
+if [ "$MODE" != "log" ]; then
+    if [ ! -s "$T0F" ]; then
+        v=$(up10)
+        [ -n "$v" ] && echo "$v" > "$T0F"
+        say "time base written: $(cat $T0F 2>/dev/null)"
+    fi
+    T0=$(cat "$T0F" 2>/dev/null)
+    [ -z "$T0" ] && T0=0
+    say "clock t0=$T0"
+    (
+        # 发不出去(= plymouthd 已经结束 splash)连续 8 次就收工,
+        # 否则这个 ticker 会一直跑到关机:白烧 CPU,还可能在控制台上刷 "@T…"。
+        # 另加 2400 次(10 分钟)上限兜底。
+        _fail=0
+        _n=0
+        while [ "$_n" -lt 2400 ]; do
+            _n=$((_n + 1))
+            v=$(up10)
+            if [ -n "$v" ]; then
+                if $PLY display-message --text="@T$((v - T0))" >/dev/null 2>&1; then
+                    _fail=0
+                else
+                    _fail=$((_fail + 1))
+                    [ "$_fail" -ge 8 ] && break
+                fi
+            fi
+            $SLP 0.25
+        done
+        say "clock ticker stopped after $_n ticks"
+    ) &
+    say "clock ticker started"
+fi
+
+# 诊断模式:存在 /etc/550c-diag 就让主题把"它以为的屏幕尺寸"和四边画出来,
+# 用来排查多屏时"不居中"到底是谁的尺寸不对。
+if [ -e /etc/550c-diag ]; then
+    $PLY display-message --text="@D1" >/dev/null 2>&1
+    say "diag overlay ON"
+fi
+
+pad6() {
+    case ${#1} in
+        1) echo "00000$1" ;;
+        2) echo "0000$1" ;;
+        3) echo "000$1" ;;
+        4) echo "00$1" ;;
+        5) echo "0$1" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+if [ ! -r /dev/kmsg ]; then
+    send "内核日志设备 /dev/kmsg 不可用" 2
+    say "no /dev/kmsg"
+    exit 0
+fi
+
+# ---- 跳过积压,只留最后 SEED 条 ----
+backlog=$(dmesg 2>/dev/null | wc -l)
+skip=$((backlog - SEED))
+[ "$skip" -lt 0 ] && skip=0
+say "backlog=$backlog skip=$skip"
+
+exec 3</dev/kmsg
+if [ "$skip" -gt 0 ]; then
+    $DD bs=4096 count="$skip" of=/dev/null <&3 2>/dev/null
+fi
+
+# ---- 主体 ----
+count=0
+cat <&3 | while IFS= read -r raw; do
+    hdr=${raw%%;*}
+    msg=${raw#*;}
+    [ "$hdr" = "$raw" ] && continue
+    [ -z "$msg" ] && continue
+
+    pri=${hdr%%,*}
+    us=${hdr%,*}
+    us=${us##*,}
+
+    sec=$((us / 1000000))
+    frac=$(pad6 $((us % 1000000)))
+
+    col=0
+    case "$pri" in
+        0|1|2|3) col=4 ;;
+        4)       col=2 ;;
+        5|6)     col=0 ;;
+        *)       col=1 ;;
+    esac
+    case "$msg" in
+        *mounted*|*Mounted*|*Reached\ target*|*success*|*Success*)  col=3 ;;
+        *squashfs*|*loop[0-9]*|*casper*|*EXT4-fs*|*virtio*|*systemd*) col=5 ;;
+    esac
+
+    line="[$sec.$frac] $msg"
+    if [ ${#line} -gt 108 ]; then
+        line=$(printf '%s' "$line" | cut -c1-104)
+    fi
+    send "$line" "$col"
+    count=$((count + 1))
+
+    # 落盘一份给 ksplash;每 4 行重生成一次 logdata.js
+    if [ -d /run ]; then
+        echo "$line" >> "$LOG" 2>/dev/null
+        if [ $((count % 4)) -eq 0 ]; then regen_logdata; fi
+    fi
+
+    # 节流:给人眼看得清的速度(上限 50 行/秒)
+    $SLP 0.02
+done
+
+say "stream ended after $count lines"

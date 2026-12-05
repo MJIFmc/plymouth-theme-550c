@@ -1,0 +1,44 @@
+#!/bin/sh
+# ============================================================
+#  550C 开机动画:把日志供给器放进 initramfs。
+#
+#  为什么必须在 initramfs 阶段也跑:
+#   ① 时间基准 /run/550c-t0 必须在**最早的实例**里写下。
+#      切根时 init-bottom/plymouth 会执行 `plymouth update-root-fs`,
+#      plymouthd 会从新根重读主题、脚本从头执行。只有时间轴是绝对的,
+#      重载之后才会"接着走"(直接进控制台滚日志),而不是从 0 重播一遍开场
+#      —— 旧症状就是"定格被腰斩 + 日志永远等不到"。
+#   ② 否则 initramfs 阶段主题收不到时钟,只能退回 frame/50,
+#      而真机刷新率远低于 50fps,动画会被拖到超过整个 splash 窗口。
+#
+#  /run 跨根切换是保留的(plymouthd 的 socket 就在 /run/plymouth),
+#  所以 initramfs 写下的 t0 在真实根里读得到。
+# ============================================================
+PREREQ="plymouth"
+
+prereqs()
+{
+	echo "$PREREQ"
+}
+
+case $1 in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+[ -x /usr/local/bin/550c-logfeed ] || exit 0
+
+# 供给器本体放 /bin —— 不能留在 scripts/ 目录里:
+# 那里凡是**可执行**的文件都会被 initramfs 当成启动脚本调用(还带 prereqs 参数)
+mkdir -p "${DESTDIR}/bin"
+cp -a /usr/local/bin/550c-logfeed "${DESTDIR}/bin/550c-logfeed"
+chmod 0755 "${DESTDIR}/bin/550c-logfeed"
+
+# init-premount 的启动脚本由 install-550c.sh 装到
+# /etc/initramfs-tools/scripts/init-premount/550c-logfeed
+# (必须放在那个目录里:mkinitramfs 只复制那里和 /usr/share/initramfs-tools/scripts 下的脚本,
+#  而且只有那些路径 get_source 能解析,才会被排进 ORDER)
